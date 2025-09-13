@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Student Wellness Monitor — Simple</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    body { font-family: system-ui, -apple-system, Roboto, Arial; max-width:900px; margin:24px auto; padding:16px; }
+    h1 { margin-bottom:8px; }
+    .card { background:#f7f7f9; border-radius:10px; padding:12px 16px; margin-bottom:14px; box-shadow:0 1px 3px rgba(0,0,0,0.06);}
+    label { display:block; margin:8px 0 4px; font-weight:600; }
+    input[type="range"] { width:100%; }
+    textarea { width:100%; height:70px; resize:vertical; }
+    button { padding:8px 12px; border-radius:8px; border:0; background:#2563eb; color:white; cursor:pointer; }
+    .small { font-size:0.9rem; color:#555; }
+    ul { padding-left:18px; }
+    .entry { padding:8px; border-bottom:1px solid #eee; }
+    .stats { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+    .badge { background:white; padding:8px 12px; border-radius:8px; box-shadow:0 1px 2px rgba(0,0,0,0.03);}
+    .sent-pos { color: #0f766e; font-weight:700; }
+    .sent-neg { color: #b91c1c; font-weight:700; }
+  </style>
+</head>
+<body>
+  <h1>Student Wellness Monitor</h1>
+  <p class="small">Quick daily check-in. Data is stored locally in your browser.</p>
+
+  <div class="card">
+    <label for="moodRange">How is your mood today? <span id="moodValue">5</span>/10</label>
+    <input id="moodRange" type="range" min="1" max="10" value="5" />
+    <label for="note">Short note (optional)</label>
+    <textarea id="note" placeholder="Write a quick line about your day..."></textarea>
+    <div style="margin-top:10px;">
+      <button id="saveBtn">Save Check-in</button>
+      <button id="clearBtn" style="background:#ef4444; margin-left:8px;">Clear All</button>
+    </div>
+  </div>
+
+  <div class="card stats">
+    <div class="badge">Entries: <span id="count">0</span></div>
+    <div class="badge">Average Mood: <span id="avg">—</span></div>
+    <div class="badge">Last Sentiment: <span id="lastSent" class="">—</span></div>
+  </div>
+
+  <div class="card">
+    <canvas id="trendChart" height="120"></canvas>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">History</h3>
+    <div id="history"></div>
+  </div>
+
+<script>
+/*
+  Simple Student Wellness Monitor (single-file)
+  - Stores data in localStorage under key "swm_checkins"
+  - Very small keyword-based sentiment: looks for positive/negative words
+  - Uses Chart.js for trend plotting (mood over time and sentiment line)
+*/
+
+// Helpers
+const STORAGE_KEY = 'swm_checkins';
+
+function loadCheckins() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch (e) {
+    console.error('load error', e);
+    return [];
+  }
+}
+function saveCheckins(list) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+}
+
+// Tiny sentiment function: returns score -1 .. +1 and label
+function tinySentiment(text) {
+  if (!text || !text.trim()) return {score: 0, label: 'neutral'};
+  const positive = ['good','great','happy','well','awesome','ok','fine','better','relieved','excited','productive'];
+  const negative = ['bad','sad','depressed','anxious','stressed','tired','lonely','angry','worried','terrible','overwhelmed'];
+  const s = text.toLowerCase();
+  let p=0, n=0;
+  for (const w of positive) if (s.includes(w)) p++;
+  for (const w of negative) if (s.includes(w)) n++;
+  const raw = p - n; // can be negative or positive
+  if (raw === 0) return {score: 0, label: 'neutral'};
+  // normalize roughly by number of matched keywords
+  const score = Math.max(-1, Math.min(1, raw / Math.max(p+n,1)));
+  return { score, label: score > 0 ? 'positive' : 'negative' };
+}
+
+// UI wiring
+const moodRange = document.getElementById('moodRange');
+const moodValue = document.getElementById('moodValue');
+const noteEl = document.getElementById('note');
+const saveBtn = document.getElementById('saveBtn');
+const clearBtn = document.getElementById('clearBtn');
+const countEl = document.getElementById('count');
+const avgEl = document.getElementById('avg');
+const lastSentEl = document.getElementById('lastSent');
+const historyEl = document.getElementById('history');
+
+moodRange.addEventListener('input', () => moodValue.textContent = moodRange.value);
+
+saveBtn.addEventListener('click', () => {
+  const mood = parseInt(moodRange.value, 10);
+  const note = noteEl.value.trim();
+  const sent = tinySentiment(note);
+  const entry = {
+    id: Date.now(),
+    timestamp: new Date().toISOString(),
+    mood,
+    note,
+    sentiment: sent.score
+  };
+  const list = loadCheckins();
+  list.push(entry);
+  saveCheckins(list);
+  noteEl.value = '';
+  renderAll();
+});
+
+clearBtn.addEventListener('click', () => {
+  if (!confirm('Clear all local check-ins? This cannot be undone.')) return;
+  localStorage.removeItem(STORAGE_KEY);
+  renderAll();
+});
+
+// Chart setup
+let chart = null;
+function createOrUpdateChart(labels, moods, sents) {
+  const ctx = document.getElementById('trendChart').getContext('2d');
+  if (chart) {
+    chart.data.labels = labels;
+    chart.data.datasets[0].data = moods;
+    chart.data.datasets[1].data = sents;
+    chart.update();
+    return;
+  }
+  chart = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        { label: 'Mood (1-10)', data: moods, yAxisID:'y1', tension:0.25, pointRadius:4 },
+        { label: 'Sentiment (-1..1)', data: sents, yAxisID:'y2', tension:0.25, pointRadius:3 }
+      ]
+    },
+    options: {
+      responsive: true,
+      scales: {
+        y1: { type:'linear', position:'left', min:1, max:10, title:{display:true,text:'Mood'} },
+        y2: { type:'linear', position:'right', min:-1, max:1, grid:{drawOnChartArea:false}, title:{display:true,text:'Sentiment'} }
+      }
+    }
+  });
+}
+
+// Render UI from data
+function renderAll() {
+  const list = loadCheckins();
+  countEl.textContent = list.length;
+  if (list.length === 0) {
+    avgEl.textContent = '—';
+    lastSentEl.textContent = '—';
+    lastSentEl.className = '';
+    historyEl.innerHTML = '<div class="small">No check-ins yet. Add your first one above.</div>';
+    createOrUpdateChart([], [], []);
+    return;
+  }
+
+  const moods = list.map(x => x.mood);
+  const sents = list.map(x => x.sentiment);
+  const labels = list.map((x,i) => Day ${i+1});
+
+  // average
+  const avg = moods.reduce((a,b)=>a+b,0)/moods.length;
+  avgEl.textContent = avg.toFixed(2);
+
+  // last sentiment
+  const last = list[list.length-1];
+  lastSentEl.textContent = last.sentiment === 0 ? 'neutral' : (last.sentiment > 0 ? 'positive' : 'negative');
+  lastSentEl.className = last.sentiment > 0 ? 'sent-pos' : (last.sentiment < 0 ? 'sent-neg' : '');
+
+  // history list (most recent first)
+  historyEl.innerHTML = '';
+  for (let i = list.length -1; i >=0; i--) {
+    const e = list[i];
+    const d = new Date(e.timestamp);
+    const item = document.createElement('div');
+    item.className = 'entry';
+    item.innerHTML = `
+      <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+        <div><strong>Day ${i+1}</strong> — ${d.toLocaleString()}</div>
+        <div style="min-width:110px; text-align:right;">
+          <span style="font-weight:700">${e.mood}/10</span>
+          &nbsp; <small class="small">sent:${e.sentiment.toFixed(2)}</small>
+        </div>
+      </div>
+      <div class="small" style="margin-top:6px;">${e.note ? escapeHtml(e.note) : '<em>No note</em>'}</div>
+    `;
+    historyEl.appendChild(item);
+  }
+
+  createOrUpdateChart(labels, moods, sents);
+}
+
+// small helper for safety in innerHTML
+function escapeHtml(str) {
+  return str.replace(/[&<>"']/g, (m)=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+}
+
+// initial render
+renderAll();
+</script>
+</body>
+</html>
